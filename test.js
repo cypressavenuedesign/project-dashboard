@@ -37,6 +37,7 @@ function collectGit(gitDir) {
     }
   };
   walkRefs(path.join(gitDir, 'refs'), 'refs/');
+  walkRefs(path.join(gitDir, 'logs', 'refs'), 'logs/refs/');
 }
 
 walk(root, '');

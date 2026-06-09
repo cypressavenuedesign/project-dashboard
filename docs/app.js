@@ -13,9 +13,16 @@ function mdDescription(content) {
     if (i === 0 && line === '---') { inFrontmatter = true; continue; }
     if (inFrontmatter) { if (line === '---') inFrontmatter = false; continue; }
     if (!line || line.startsWith('#') || line.startsWith('|') || line.startsWith('```')) continue;
-    return line.replace(/[*_`>]/g, '').slice(0, 180);
+    return stripMd(line).slice(0, 180);
   }
   return '(no description found)';
+}
+
+function stripMd(s) {
+  return s
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[*_`>]/g, '')
+    .trim();
 }
 
 // Find headings that look like a roadmap/backlog and collect bullets beneath them.
@@ -39,7 +46,7 @@ function plannedFeatures(content) {
     if (current) {
       const bullet = raw.match(/^\s*(?:[-*+]|\d+\.)\s+(?:\[[ x]\]\s*)?(.*)/);
       if (bullet && bullet[1].trim()) {
-        current.items.push(bullet[1].replace(/[*_`]/g, '').trim().slice(0, 160));
+        current.items.push(stripMd(bullet[1]).slice(0, 160));
       }
     }
   }
@@ -47,7 +54,7 @@ function plannedFeatures(content) {
   return sections.filter(s => s.items.length > 0);
 }
 
-// Parse .git/logs/HEAD — one line per ref update, newest last.
+// Parse a git reflog (one line per update, newest last).
 // Format: <oldsha> <newsha> Author Name <email> <unix-ts> <tz>\t<type>: <message>
 function parseReflog(text) {
   return text.trim().split('\n').map(l => {
@@ -81,9 +88,8 @@ function analyzeGit(byPath) {
     : null;
 
   const reflog = parseReflog(byPath['.git/logs/HEAD'] || '');
-  const commits = reflog.filter(e => /^commit/.test(e.type) || /^(clone|pull|merge)/.test(e.type));
   const realCommits = reflog.filter(e => /^commit/.test(e.type));
-  const lastCommitEntry = realCommits[realCommits.length - 1] || commits[commits.length - 1] || null;
+  const lastCommitEntry = realCommits[realCommits.length - 1] || reflog[reflog.length - 1] || null;
 
   const packed = byPath['.git/packed-refs'];
   const headSha = (byPath['.git/refs/heads/' + branch] || '').trim()
@@ -112,6 +118,29 @@ function analyzeGit(byPath) {
     }
   }
 
+  // Per-branch last activity from .git/logs/refs/heads/<name>.
+  const branches = Object.keys(byPath)
+    .filter(p => p.startsWith('.git/logs/refs/heads/'))
+    .map(p => {
+      const log = parseReflog(byPath[p]);
+      return {
+        name: p.slice('.git/logs/refs/heads/'.length),
+        lastActive: log.length ? log[log.length - 1].ts : null,
+      };
+    })
+    .sort((a, b) => (b.lastActive || 0) - (a.lastActive || 0));
+
+  // Commit activity: count per week for the last 8 weeks (index 0 = oldest).
+  const now = Date.now();
+  const WEEK = 7 * 24 * 3600 * 1000;
+  const weeks = new Array(8).fill(0);
+  let last30 = 0;
+  for (const c of realCommits) {
+    const w = Math.floor((now - c.ts) / WEEK);
+    if (w >= 0 && w < 8) weeks[7 - w]++;
+    if (now - c.ts < 30 * 24 * 3600 * 1000) last30++;
+  }
+
   const fmt = (e) => e ? { hash: e.sha.slice(0, 7), author: e.author, date: e.ts, message: e.message } : null;
   return {
     branch,
@@ -121,7 +150,103 @@ function analyzeGit(byPath) {
     sync, ahead,
     commitCount: realCommits.length,
     recentCommits: realCommits.slice(-5).reverse().map(fmt),
+    branches,
+    activity: { weeks, last30 },
   };
+}
+
+// Find the newest dated entry in a handoff/journal file:
+// entries look like "### 2026-05-27 — Title", body follows until the next heading.
+const NEXT_STEPS_MARK = /what to do next|next steps?\b/i;
+function parseHandoff(content, fileName) {
+  const lines = content.split('\n');
+  const entries = [];
+  let cur = null;
+  for (const raw of lines) {
+    const h = raw.match(/^###\s+(.*)/);
+    if (h) {
+      if (cur) entries.push(cur);
+      const dm = h[1].match(/(\d{4}-\d{2}-\d{2})/);
+      cur = dm ? { date: dm[1], title: stripMd(h[1].replace(dm[1], '').replace(/^[\s—–:-]+/, '')), body: [] } : null;
+      continue;
+    }
+    if (/^##\s/.test(raw) && cur) { entries.push(cur); cur = null; continue; }
+    if (cur) cur.body.push(raw);
+  }
+  if (cur) entries.push(cur);
+  if (!entries.length) return null;
+
+  entries.sort((a, b) => b.date.localeCompare(a.date));
+  const e = entries[0];
+
+  let summary = '';
+  for (const raw of e.body) {
+    const line = raw.trim();
+    if (!line || /^(?:[-*+]\s|\d+\.\s|#|```)/.test(line)) {
+      if (summary) break;
+      continue;
+    }
+    summary += (summary ? ' ' : '') + stripMd(line);
+    if (summary.length > 240) break;
+  }
+
+  // Next steps from the newest entry that has a "what to do next" list —
+  // the latest entry doesn't always carry one, but an older list may still be open.
+  const stepsOf = (entry) => {
+    const steps = [];
+    let inNext = false;
+    for (const raw of entry.body) {
+      if (NEXT_STEPS_MARK.test(raw)) { inNext = true; continue; }
+      if (!inNext) continue;
+      const bullet = raw.match(/^\s*(?:[-*+]|\d+\.)\s+(?:\[[ x]\]\s*)?(.*)/);
+      if (bullet && bullet[1].trim()) {
+        steps.push(stripMd(bullet[1]).slice(0, 160));
+        if (steps.length >= 5) break;
+      } else if (raw.trim()) {
+        break;
+      }
+    }
+    return steps;
+  };
+  let nextSteps = [];
+  let nextStepsDate = null;
+  for (const entry of entries) {
+    const steps = stepsOf(entry);
+    if (steps.length) { nextSteps = steps; nextStepsDate = entry.date; break; }
+  }
+
+  return { file: fileName, date: e.date, title: e.title || '(untitled entry)', summary: summary.slice(0, 280), nextSteps, nextStepsDate, entryCount: entries.length };
+}
+
+// Tag a backlog item with a priority badge based on cues in its own text.
+function badgeFor(text) {
+  if (/blocked/i.test(text)) return { label: 'blocked', kind: 'blocked' };
+  if (/required|before submission|before launch|urgent|asap|must\b/i.test(text)) return { label: 'needed soon', kind: 'soon' };
+  if (/shelved|post-launch|someday|later\b|v\d|phase \d/i.test(text)) return { label: 'later', kind: 'later' };
+  return null;
+}
+
+// Pick the most curated planned-features source for the "Next up" card.
+const CURATED_ORDER = ['claude.md', 'roadmap.md', 'todo.md', 'readme.md', 'agents.md'];
+function pickNextUp(mdFiles) {
+  const withPlans = mdFiles.filter(m => m.planned.length > 0);
+  if (!withPlans.length) return null;
+  withPlans.sort((a, b) => {
+    const ra = CURATED_ORDER.indexOf(a.name.toLowerCase());
+    const rb = CURATED_ORDER.indexOf(b.name.toLowerCase());
+    return (ra < 0 ? 99 : ra) - (rb < 0 ? 99 : rb);
+  });
+  const src = withPlans[0];
+  const items = src.planned[0].items.slice(0, 6).map(text => {
+    let title = text.split(/\s+—\s+/)[0];
+    // Don't cut inside an open parenthesis — extend to the closing one.
+    if ((title.match(/\(/g) || []).length > (title.match(/\)/g) || []).length) {
+      const close = text.indexOf(')', title.length);
+      if (close > 0 && close < 100) title = text.slice(0, close + 1);
+    }
+    return { title: title.slice(0, 100), badge: badgeFor(text) };
+  });
+  return { file: src.name, heading: src.planned[0].heading, items };
 }
 
 function inSkippedDir(path) {
@@ -148,10 +273,50 @@ function analyzeEntries(entries, projectName) {
   let swiftLines = 0;
   for (const f of swift) swiftLines += f.content.split('\n').length;
 
+  const git = analyzeGit(byPath);
+
+  // Latest handoff/journal entry, if the project keeps one.
+  let handoff = null;
+  const handoffFile = entries.find(e =>
+    /handoff|journal|worklog|devlog/i.test(e.path.split('/').pop())
+    && e.path.toLowerCase().endsWith('.md') && !inSkippedDir(e.path));
+  if (handoffFile) handoff = parseHandoff(handoffFile.content, handoffFile.path);
+
+  // Files touched after the last commit — likely uncommitted work.
+  let modifiedSinceCommit = null;
+  if (git && git.lastCommit) {
+    const changed = entries
+      .filter(e => e.modified && !e.path.startsWith('.git/') && !inSkippedDir(e.path) && e.modified > git.lastCommit.date + 60000)
+      .sort((a, b) => b.modified - a.modified);
+    modifiedSinceCommit = { count: changed.length, files: changed.slice(0, 3).map(e => e.path) };
+  }
+
+  const nextUp = pickNextUp(mdFiles);
+
+  // One suggested next action, picked by simple rules.
+  let nextAction = null;
+  if (git && git.sync === 'ahead' && git.ahead > 0) {
+    nextAction = `Push your ${git.ahead} unpushed commit${git.ahead === 1 ? '' : 's'} to GitHub`;
+  } else if (modifiedSinceCommit && modifiedSinceCommit.count > 0) {
+    nextAction = `${modifiedSinceCommit.count} file${modifiedSinceCommit.count === 1 ? '' : 's'} changed since your last commit — consider committing (newest: ${modifiedSinceCommit.files[0]})`;
+  } else if (handoff && handoff.nextSteps.length) {
+    nextAction = `Pick up where you left off: ${handoff.nextSteps[0]}`;
+  } else if (nextUp && nextUp.items.length) {
+    // Prefer urgent items, then unscheduled ones, over "later"/"blocked".
+    const pick = nextUp.items.find(i => i.badge && i.badge.kind === 'soon')
+      || nextUp.items.find(i => !i.badge)
+      || nextUp.items[0];
+    nextAction = `Next on your backlog: ${pick.title}`;
+  }
+
   return {
     projectName: projectName || 'Project',
     scannedAt: null, // caller stamps this
-    git: analyzeGit(byPath),
+    git,
+    handoff,
+    modifiedSinceCommit,
+    nextUp,
+    nextAction,
     markdown: mdFiles.map(({ planned, ...rest }) => rest),
     planned: mdFiles.filter(m => m.planned.length > 0).map(m => ({ file: m.name, sections: m.planned })),
     code: {

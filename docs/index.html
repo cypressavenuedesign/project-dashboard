@@ -54,6 +54,20 @@
   .commit .when { color: var(--muted); white-space: nowrap; }
   #status { color: var(--muted); padding: 60px 20px; text-align: center; font-size: 16px; }
   #fallbackInput { display: none; }
+  .banner { background: #1b2030; border: 1px solid var(--card-border); border-radius: 12px; padding: 16px 20px; margin-bottom: 16px; }
+  .banner .big { font-size: 17px; font-weight: 700; }
+  .banner .sub2 { color: var(--muted); font-size: 13px; margin-top: 2px; }
+  .action { background: rgba(94,234,212,.08); border: 1px solid rgba(94,234,212,.25); color: var(--accent); border-radius: 8px; padding: 10px 14px; font-size: 13px; margin-top: 12px; }
+  .pill { display: inline-block; border-radius: 999px; padding: 2px 10px; font-size: 11px; font-weight: 600; margin-right: 8px; white-space: nowrap; }
+  .pill.blocked { background: rgba(226,75,74,.15); color: #f09595; }
+  .pill.soon { background: rgba(251,191,36,.15); color: var(--warn); }
+  .pill.later { background: rgba(129,140,248,.15); color: var(--accent2); }
+  .bars { display: flex; align-items: flex-end; gap: 6px; height: 64px; }
+  .bars div { flex: 1; background: rgba(94,234,212,.35); border-radius: 3px 3px 0 0; }
+  .bars div.cur { background: var(--accent); }
+  .step { font-size: 13px; padding: 4px 0; }
+  .step .box { color: var(--muted); margin-right: 8px; }
+  .srcnote { color: var(--muted); text-transform: none; letter-spacing: 0; font-weight: 400; }
 </style>
 </head>
 <body>
@@ -69,7 +83,14 @@
   <div id="status">Choose a project folder to see its dashboard.<br><br>
     Works best in Chrome or Edge (folder access with one-click refresh).</div>
   <div id="dash" style="display:none">
+    <div id="banner"></div>
     <div class="grid" id="stats"></div>
+    <div id="leftoff"></div>
+    <div id="nextup"></div>
+    <div class="cols">
+      <div class="card"><h2>Commits per week</h2><div id="activity"></div></div>
+      <div class="card"><h2>Branches</h2><div id="branches"></div></div>
+    </div>
     <div class="cols">
       <div>
         <div class="card"><h2>Git &amp; GitHub</h2><div id="gitInfo"></div></div>
@@ -161,7 +182,11 @@ async function collectFromHandle(handle) {
     await readInto(git, 'HEAD', '.git/HEAD');
     await readInto(git, 'config', '.git/config');
     await readInto(git, 'packed-refs', '.git/packed-refs');
-    try { await readInto(await git.getDirectoryHandle('logs'), 'HEAD', '.git/logs/HEAD'); } catch {}
+    try {
+      const logs = await git.getDirectoryHandle('logs');
+      await readInto(logs, 'HEAD', '.git/logs/HEAD');
+      try { await walkRefs(await logs.getDirectoryHandle('refs'), '.git/logs/refs/'); } catch {}
+    } catch {}
     try { await walkRefs(await git.getDirectoryHandle('refs'), '.git/refs/'); } catch {}
   }
   await walk(handle, '');
@@ -179,7 +204,7 @@ async function scanHandle() {
 }
 
 // Fallback: <input webkitdirectory> gives a flat FileList with relative paths.
-const GIT_KEEP = /^\.git\/(HEAD|config|packed-refs|logs\/HEAD|refs\/)/;
+const GIT_KEEP = /^\.git\/(HEAD|config|packed-refs|logs\/HEAD|logs\/refs\/|refs\/)/;
 async function scanFileList(files) {
   setStatus('Scanning…');
   lastFileList = files;
@@ -207,15 +232,67 @@ function render(d) {
   document.getElementById('scanned').textContent = 'Scanned ' + new Date().toLocaleString();
   document.getElementById('refreshBtn').disabled = false;
 
+  // Welcome-back banner: time away + suggested next action.
+  const lc = d.git && d.git.lastCommit;
+  let bannerHtml = '';
+  if (lc) {
+    const days = Math.floor((Date.now() - lc.date) / 86400000);
+    const away = days <= 0 ? 'Welcome back — you committed today'
+      : days === 1 ? 'Welcome back — it\'s been a day'
+      : `Welcome back — it's been ${days} days`;
+    bannerHtml = `<div class="big">👋 ${esc(away)}</div>
+      <div class="sub2">Last commit: "${esc(lc.message)}" · ${esc(relTime(lc.date))}</div>`;
+  }
+  if (d.nextAction) bannerHtml += `<div class="action">💡 ${esc(d.nextAction)}</div>`;
+  document.getElementById('banner').innerHTML = bannerHtml ? `<div class="banner">${bannerHtml}</div>` : '';
+
   const plannedCount = d.planned.reduce((n, f) => n + f.sections.reduce((m, s) => m + s.items.length, 0), 0);
   document.getElementById('stats').innerHTML = [
     [d.markdown.length, 'Markdown files'],
     [d.git ? d.git.commitCount : '—', 'Commits (reflog)'],
+    [d.git ? d.git.activity.last30 : '—', 'Commits, 30 days'],
     [d.code.swiftFiles, 'Swift files'],
     [d.code.swiftLines.toLocaleString(), 'Lines of Swift'],
     [d.code.testFiles, 'Test files'],
     [plannedCount, 'Planned items'],
   ].map(([n, l]) => `<div class="stat"><div class="num">${esc(n)}</div><div class="label">${esc(l)}</div></div>`).join('');
+
+  // Where you left off: newest handoff/journal entry with its next steps.
+  const h = d.handoff;
+  document.getElementById('leftoff').innerHTML = h ? `<div class="card">
+    <h2>Where you left off <span class="srcnote">· from ${esc(h.file)} · ${esc(h.date)}</span></h2>
+    <div class="fname" style="font-size:15px">${esc(h.title)}</div>
+    ${h.summary ? `<div class="desc" style="margin-top:6px;font-size:13px;opacity:.85">${esc(h.summary)}</div>` : ''}
+    ${h.nextSteps.length ? `<div style="margin-top:12px;font-weight:600;font-size:13px">What to do next${h.nextStepsDate && h.nextStepsDate !== h.date ? ` <span class="srcnote">(from ${esc(h.nextStepsDate)} entry)</span>` : ''}</div>` +
+      h.nextSteps.map(s => `<div class="step"><span class="box">☐</span>${esc(s)}</div>`).join('') : ''}
+  </div>` : '';
+
+  // Next up: curated backlog with priority badges.
+  document.getElementById('nextup').innerHTML = d.nextUp ? `<div class="card">
+    <h2>Next up <span class="srcnote">· "${esc(d.nextUp.heading)}" in ${esc(d.nextUp.file)}</span></h2>
+    ${d.nextUp.items.map(i =>
+      `<div class="step">${i.badge ? `<span class="pill ${esc(i.badge.kind)}">${esc(i.badge.label)}</span>` : ''}${esc(i.title)}</div>`
+    ).join('')}
+  </div>` : '';
+
+  // Commit activity bars (last 8 weeks, newest on the right).
+  const act = d.git && d.git.activity;
+  if (act) {
+    const max = Math.max(...act.weeks, 1);
+    document.getElementById('activity').innerHTML =
+      `<div class="bars">${act.weeks.map((n, i) =>
+        `<div class="${i === 7 ? 'cur' : ''}" style="height:${Math.max(5, Math.round(n / max * 100))}%" title="${n} commit${n === 1 ? '' : 's'}"></div>`
+      ).join('')}</div>
+      <div class="md-item meta" style="border:none;padding:8px 0 0">8 weeks, oldest → newest · busiest week: ${max === 1 && act.weeks.every(w => w <= 1) ? Math.max(...act.weeks) : max} commits</div>`;
+  } else {
+    document.getElementById('activity').innerHTML = '<span style="color:var(--muted)">No git history found</span>';
+  }
+
+  // Branch reminders with last activity.
+  const brs = d.git && d.git.branches;
+  document.getElementById('branches').innerHTML = (brs && brs.length) ? brs.map(b =>
+    `<div class="kv"><span class="k" style="font-family:ui-monospace,monospace;color:var(--text)">${esc(b.name)}${b.name === d.git.branch ? ' <span class="badge">current</span>' : ''}</span><span class="v" style="color:var(--muted)">${esc(relTime(b.lastActive) || '—')}</span></div>`
+  ).join('') : '<span style="color:var(--muted)">No branch logs found</span>';
 
   const g = d.git;
   if (g) {
