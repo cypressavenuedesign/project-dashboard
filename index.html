@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Project Dashboard</title>
+<style>
+  :root {
+    --bg: #0f1117; --card: #181b24; --card-border: #262a36;
+    --text: #e6e8ee; --muted: #8b91a3; --accent: #5eead4; --accent2: #818cf8;
+    --good: #4ade80; --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, "SF Pro Text", Helvetica, sans-serif; padding: 32px 24px; }
+  .wrap { max-width: 1100px; margin: 0 auto; }
+  header { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; margin-bottom: 8px; }
+  h1 { font-size: 26px; font-weight: 700; }
+  h1 .name { color: var(--accent); }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 24px; }
+  .path-bar { display: flex; gap: 8px; margin-bottom: 28px; }
+  .path-bar input { flex: 1; background: var(--card); border: 1px solid var(--card-border); border-radius: 8px; padding: 10px 14px; color: var(--text); font-size: 14px; }
+  .path-bar button { background: var(--accent2); border: none; border-radius: 8px; padding: 10px 20px; color: #fff; font-weight: 600; cursor: pointer; }
+  .path-bar button:hover { opacity: .9; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 14px; margin-bottom: 28px; }
+  .stat { background: var(--card); border: 1px solid var(--card-border); border-radius: 12px; padding: 18px; }
+  .stat .num { font-size: 30px; font-weight: 700; color: var(--accent); }
+  .stat .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; margin-top: 4px; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  @media (max-width: 800px) { .cols { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--card-border); border-radius: 12px; padding: 22px; margin-bottom: 20px; }
+  .card h2 { font-size: 15px; text-transform: uppercase; letter-spacing: .08em; color: var(--accent2); margin-bottom: 16px; }
+  .md-item { padding: 12px 0; border-bottom: 1px solid var(--card-border); }
+  .md-item:last-child { border-bottom: none; }
+  .md-item .fname { font-weight: 600; font-size: 14px; }
+  .md-item .meta { color: var(--muted); font-size: 12px; }
+  .md-item .desc { color: var(--text); opacity: .85; font-size: 13px; margin-top: 4px; }
+  .kv { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--card-border); font-size: 14px; }
+  .kv:last-child { border-bottom: none; }
+  .kv .k { color: var(--muted); white-space: nowrap; }
+  .kv .v { text-align: right; overflow-wrap: anywhere; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .badge { display: inline-block; background: #233; color: var(--good); border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 600; }
+  .badge.warn { color: var(--warn); }
+  .plan-file { margin-bottom: 14px; }
+  .plan-file .pf-name { font-weight: 600; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  .plan-section h3 { font-size: 13px; color: var(--accent); margin: 8px 0 4px; }
+  .plan-section li { font-size: 13px; margin-left: 18px; padding: 2px 0; }
+  .commit { font-size: 13px; padding: 6px 0; border-bottom: 1px solid var(--card-border); display: flex; gap: 10px; }
+  .commit:last-child { border-bottom: none; }
+  .commit .hash { font-family: ui-monospace, monospace; color: var(--accent2); }
+  .commit .when { color: var(--muted); white-space: nowrap; }
+  #status { color: var(--muted); padding: 40px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>📊 <span id="title" class="name">Project Dashboard</span></h1></header>
+  <div class="sub" id="scanned"></div>
+  <div class="path-bar">
+    <input id="path" placeholder="Path to project folder…">
+    <button onclick="load()">Scan</button>
+  </div>
+  <div id="status">Loading…</div>
+  <div id="dash" style="display:none">
+    <div class="grid" id="stats"></div>
+    <div class="cols">
+      <div>
+        <div class="card"><h2>Git &amp; GitHub</h2><div id="gitInfo"></div></div>
+        <div class="card"><h2>Recent Commits</h2><div id="commits"></div></div>
+      </div>
+      <div>
+        <div class="card"><h2>Markdown Files</h2><div id="mdList"></div></div>
+      </div>
+    </div>
+    <div class="card"><h2>Planned Features</h2><div id="planned"></div></div>
+  </div>
+</div>
+<script>
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+async function load() {
+  const pathVal = document.getElementById('path').value;
+  document.getElementById('status').style.display = 'block';
+  document.getElementById('status').textContent = 'Scanning…';
+  document.getElementById('dash').style.display = 'none';
+  const res = await fetch('/api/scan' + (pathVal ? '?path=' + encodeURIComponent(pathVal) : ''));
+  const d = await res.json();
+  if (d.error) { document.getElementById('status').textContent = d.error; return; }
+
+  document.getElementById('title').textContent = d.projectName;
+  document.title = d.projectName + ' — Dashboard';
+  document.getElementById('path').value = d.projectDir;
+  document.getElementById('scanned').textContent = 'Scanned ' + new Date(d.scannedAt).toLocaleString();
+
+  // Stat tiles
+  const plannedCount = d.planned.reduce((n, f) => n + f.sections.reduce((m, s) => m + s.items.length, 0), 0);
+  document.getElementById('stats').innerHTML = [
+    [d.markdown.length, 'Markdown files'],
+    [d.git.commitCount ?? '—', 'Total commits'],
+    [d.code.swiftFiles, 'Swift files'],
+    [d.code.swiftLines.toLocaleString(), 'Lines of Swift'],
+    [d.code.testFiles, 'Test files'],
+    [plannedCount, 'Planned items'],
+  ].map(([n, l]) => `<div class="stat"><div class="num">${esc(n)}</div><div class="label">${esc(l)}</div></div>`).join('');
+
+  // Git card
+  const g = d.git;
+  let sync = '';
+  if (g.ahead === 0 && g.behind === 0) sync = '<span class="badge">✓ in sync with origin</span>';
+  else if (g.ahead != null) sync = `<span class="badge warn">${g.ahead} ahead, ${g.behind} behind</span>`;
+  document.getElementById('gitInfo').innerHTML = `
+    ${g.githubUrl ? `<div class="kv"><span class="k">GitHub</span><span class="v"><a href="${esc(g.githubUrl)}" target="_blank">${esc(g.githubUrl.replace('https://',''))}</a></span></div>` : ''}
+    <div class="kv"><span class="k">Branch</span><span class="v">${esc(g.branch)} ${sync}</span></div>
+    ${g.lastCommit ? `<div class="kv"><span class="k">Last commit</span><span class="v">${esc(g.lastCommit.message)}<br><span style="color:var(--muted)">${esc(g.lastCommit.relDate)} · ${esc(g.lastCommit.hash)}</span></span></div>` : ''}
+    ${g.lastPush ? `<div class="kv"><span class="k">Last push</span><span class="v">${esc(g.lastPush.message)}<br><span style="color:var(--muted)">${esc(g.lastPush.relDate)} · ${esc(g.lastPush.hash)}</span></span></div>` : ''}`;
+
+  // Commits
+  document.getElementById('commits').innerHTML = g.recentCommits.map(c =>
+    `<div class="commit"><span class="hash">${esc(c.hash)}</span><span style="flex:1">${esc(c.message)}</span><span class="when">${esc(c.relDate)}</span></div>`
+  ).join('') || '<span style="color:var(--muted)">No commits</span>';
+
+  // Markdown files
+  document.getElementById('mdList').innerHTML = d.markdown.map(m => `
+    <div class="md-item">
+      <span class="fname">${esc(m.name)}</span>
+      <span class="meta"> · ${esc(m.relPath)} · ${m.sizeKB} KB · updated ${new Date(m.modified).toLocaleDateString()}</span>
+      <div class="desc">${esc(m.description)}</div>
+    </div>`).join('') || '<span style="color:var(--muted)">No markdown files found</span>';
+
+  // Planned features
+  document.getElementById('planned').innerHTML = d.planned.map(f => `
+    <div class="plan-file">
+      <div class="pf-name">📄 ${esc(f.file)}</div>
+      ${f.sections.map(s => `<div class="plan-section"><h3>${esc(s.heading)}</h3><ul>${s.items.map(i => `<li>${esc(i)}</li>`).join('')}</ul></div>`).join('')}
+    </div>`).join('') || '<span style="color:var(--muted)">No roadmap/backlog sections found in markdown files</span>';
+
+  document.getElementById('status').style.display = 'none';
+  document.getElementById('dash').style.display = 'block';
+}
+load();
+</script>
+</body>
+</html>

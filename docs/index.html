@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Project Dashboard</title>
+<style>
+  :root {
+    --bg: #0f1117; --card: #181b24; --card-border: #262a36;
+    --text: #e6e8ee; --muted: #8b91a3; --accent: #5eead4; --accent2: #818cf8;
+    --good: #4ade80; --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, "SF Pro Text", Helvetica, sans-serif; padding: 32px 24px; }
+  .wrap { max-width: 1100px; margin: 0 auto; }
+  header { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 6px; }
+  h1 { font-size: 26px; font-weight: 700; flex: 1; }
+  h1 .name { color: var(--accent); }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 24px; }
+  button { border: none; border-radius: 8px; padding: 10px 20px; font-size: 14px; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: default; }
+  #pickBtn { background: var(--accent2); color: #fff; }
+  #refreshBtn { background: var(--card); color: var(--accent); border: 1px solid var(--card-border); }
+  button:not(:disabled):hover { filter: brightness(1.1); }
+  .privacy { color: var(--muted); font-size: 12px; margin-bottom: 24px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 14px; margin-bottom: 28px; }
+  .stat { background: var(--card); border: 1px solid var(--card-border); border-radius: 12px; padding: 18px; }
+  .stat .num { font-size: 30px; font-weight: 700; color: var(--accent); }
+  .stat .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; margin-top: 4px; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  @media (max-width: 800px) { .cols { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--card-border); border-radius: 12px; padding: 22px; margin-bottom: 20px; }
+  .card h2 { font-size: 15px; text-transform: uppercase; letter-spacing: .08em; color: var(--accent2); margin-bottom: 16px; }
+  .md-item { padding: 12px 0; border-bottom: 1px solid var(--card-border); }
+  .md-item:last-child { border-bottom: none; }
+  .md-item .fname { font-weight: 600; font-size: 14px; }
+  .md-item .meta { color: var(--muted); font-size: 12px; }
+  .md-item .desc { color: var(--text); opacity: .85; font-size: 13px; margin-top: 4px; }
+  .kv { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--card-border); font-size: 14px; }
+  .kv:last-child { border-bottom: none; }
+  .kv .k { color: var(--muted); white-space: nowrap; }
+  .kv .v { text-align: right; overflow-wrap: anywhere; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .badge { display: inline-block; background: #233; color: var(--good); border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 600; }
+  .badge.warn { color: var(--warn); }
+  .plan-file { margin-bottom: 14px; }
+  .plan-file .pf-name { font-weight: 600; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  .plan-section h3 { font-size: 13px; color: var(--accent); margin: 8px 0 4px; }
+  .plan-section li { font-size: 13px; margin-left: 18px; padding: 2px 0; }
+  .commit { font-size: 13px; padding: 6px 0; border-bottom: 1px solid var(--card-border); display: flex; gap: 10px; }
+  .commit:last-child { border-bottom: none; }
+  .commit .hash { font-family: ui-monospace, monospace; color: var(--accent2); }
+  .commit .when { color: var(--muted); white-space: nowrap; }
+  #status { color: var(--muted); padding: 60px 20px; text-align: center; font-size: 16px; }
+  #fallbackInput { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>📊 <span id="title" class="name">Project Dashboard</span></h1>
+    <button id="refreshBtn" onclick="refresh()" disabled>🔄 Refresh</button>
+    <button id="pickBtn" onclick="pickFolder()">📁 Choose Project Folder</button>
+    <input type="file" id="fallbackInput" webkitdirectory>
+  </header>
+  <div class="sub" id="scanned"></div>
+  <div class="privacy">🔒 Your files are read locally in your browser — nothing is uploaded or stored.</div>
+  <div id="status">Choose a project folder to see its dashboard.<br><br>
+    Works best in Chrome or Edge (folder access with one-click refresh).</div>
+  <div id="dash" style="display:none">
+    <div class="grid" id="stats"></div>
+    <div class="cols">
+      <div>
+        <div class="card"><h2>Git &amp; GitHub</h2><div id="gitInfo"></div></div>
+        <div class="card"><h2>Recent Commits</h2><div id="commits"></div></div>
+      </div>
+      <div>
+        <div class="card"><h2>Markdown Files</h2><div id="mdList"></div></div>
+      </div>
+    </div>
+    <div class="card"><h2>Planned Features</h2><div id="planned"></div></div>
+  </div>
+</div>
+<script src="app.js"></script>
+<script>
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function relTime(ts) {
+  if (!ts) return '';
+  const mins = Math.round((Date.now() - ts) / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return mins + ' min ago';
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return hrs + (hrs === 1 ? ' hour ago' : ' hours ago');
+  const days = Math.round(hrs / 24);
+  if (days < 31) return days + (days === 1 ? ' day ago' : ' days ago');
+  return new Date(ts).toLocaleDateString();
+}
+
+// ---------- Folder access ----------
+let dirHandle = null;      // File System Access API handle (Chrome/Edge)
+let lastFileList = null;   // fallback mode
+
+async function pickFolder() {
+  if (window.showDirectoryPicker) {
+    try {
+      dirHandle = await window.showDirectoryPicker();
+    } catch (e) { return; } // user cancelled
+    await scanHandle();
+  } else {
+    const input = document.getElementById('fallbackInput');
+    input.onchange = () => { if (input.files.length) scanFileList(input.files); };
+    input.click();
+  }
+}
+
+async function refresh() {
+  if (dirHandle) await scanHandle();
+  else if (lastFileList) pickFolder(); // fallback browsers must re-pick to get fresh contents
+}
+
+function setStatus(msg) {
+  const s = document.getElementById('status');
+  s.style.display = 'block';
+  s.innerHTML = msg;
+  document.getElementById('dash').style.display = 'none';
+}
+
+// Walk a directory handle, collecting only the files we analyze.
+async function collectFromHandle(handle) {
+  const entries = [];
+  async function walk(dir, prefix) {
+    for await (const [name, h] of dir.entries()) {
+      const p = prefix ? prefix + '/' + name : name;
+      if (h.kind === 'directory') {
+        if (!prefix && name === '.git') { await collectGit(h); continue; }
+        if (name.startsWith('.') || SKIP_DIRS.has(name)) continue;
+        await walk(h, p);
+      } else if (/\.(md|swift)$/i.test(name)) {
+        const f = await h.getFile();
+        entries.push({ path: p, content: await f.text(), modified: f.lastModified });
+      }
+    }
+  }
+  async function readInto(dir, name, path) {
+    try {
+      const f = await (await dir.getFileHandle(name)).getFile();
+      entries.push({ path, content: await f.text() });
+    } catch {}
+  }
+  async function walkRefs(dir, prefix) {
+    try {
+      for await (const [name, h] of dir.entries()) {
+        if (h.kind === 'directory') await walkRefs(h, prefix + name + '/');
+        else entries.push({ path: prefix + name, content: await (await h.getFile()).text() });
+      }
+    } catch {}
+  }
+  async function collectGit(git) {
+    await readInto(git, 'HEAD', '.git/HEAD');
+    await readInto(git, 'config', '.git/config');
+    await readInto(git, 'packed-refs', '.git/packed-refs');
+    try { await readInto(await git.getDirectoryHandle('logs'), 'HEAD', '.git/logs/HEAD'); } catch {}
+    try { await walkRefs(await git.getDirectoryHandle('refs'), '.git/refs/'); } catch {}
+  }
+  await walk(handle, '');
+  return entries;
+}
+
+async function scanHandle() {
+  setStatus('Scanning…');
+  try {
+    const entries = await collectFromHandle(dirHandle);
+    render(analyzeEntries(entries, dirHandle.name));
+  } catch (e) {
+    setStatus('Could not scan folder: ' + esc(e.message));
+  }
+}
+
+// Fallback: <input webkitdirectory> gives a flat FileList with relative paths.
+const GIT_KEEP = /^\.git\/(HEAD|config|packed-refs|logs\/HEAD|refs\/)/;
+async function scanFileList(files) {
+  setStatus('Scanning…');
+  lastFileList = files;
+  const entries = [];
+  let rootName = 'Project';
+  for (const f of files) {
+    const parts = f.webkitRelativePath.split('/');
+    rootName = parts[0];
+    const p = parts.slice(1).join('/');
+    const keepGit = GIT_KEEP.test(p);
+    const keepCode = /\.(md|swift)$/i.test(p) && !p.startsWith('.git/');
+    if (!keepGit && !keepCode) continue;
+    if (p.startsWith('.git/objects/')) continue;
+    try {
+      entries.push({ path: p, content: await f.text(), modified: f.lastModified });
+    } catch {}
+  }
+  render(analyzeEntries(entries, rootName));
+}
+
+// ---------- Rendering ----------
+function render(d) {
+  document.getElementById('title').textContent = d.projectName;
+  document.title = d.projectName + ' — Dashboard';
+  document.getElementById('scanned').textContent = 'Scanned ' + new Date().toLocaleString();
+  document.getElementById('refreshBtn').disabled = false;
+
+  const plannedCount = d.planned.reduce((n, f) => n + f.sections.reduce((m, s) => m + s.items.length, 0), 0);
+  document.getElementById('stats').innerHTML = [
+    [d.markdown.length, 'Markdown files'],
+    [d.git ? d.git.commitCount : '—', 'Commits (reflog)'],
+    [d.code.swiftFiles, 'Swift files'],
+    [d.code.swiftLines.toLocaleString(), 'Lines of Swift'],
+    [d.code.testFiles, 'Test files'],
+    [plannedCount, 'Planned items'],
+  ].map(([n, l]) => `<div class="stat"><div class="num">${esc(n)}</div><div class="label">${esc(l)}</div></div>`).join('');
+
+  const g = d.git;
+  if (g) {
+    let sync = '';
+    if (g.sync === 'in-sync') sync = '<span class="badge">✓ in sync with origin</span>';
+    else if (g.sync === 'ahead') sync = `<span class="badge warn">${g.ahead} unpushed commit${g.ahead === 1 ? '' : 's'}</span>`;
+    else if (g.sync === 'diverged') sync = '<span class="badge warn">differs from origin</span>';
+    const commitLine = c => c ? `${esc(c.message)}<br><span style="color:var(--muted)">${esc(relTime(c.date))} · ${esc(c.hash)}</span>` : '—';
+    document.getElementById('gitInfo').innerHTML = `
+      ${g.githubUrl ? `<div class="kv"><span class="k">GitHub</span><span class="v"><a href="${esc(g.githubUrl)}" target="_blank" rel="noopener">${esc(g.githubUrl.replace('https://',''))}</a></span></div>` : ''}
+      <div class="kv"><span class="k">Branch</span><span class="v">${esc(g.branch)} ${sync}</span></div>
+      <div class="kv"><span class="k">Last commit</span><span class="v">${commitLine(g.lastCommit)}</span></div>
+      <div class="kv"><span class="k">Last push</span><span class="v">${commitLine(g.lastPush)}</span></div>`;
+    document.getElementById('commits').innerHTML = g.recentCommits.map(c =>
+      `<div class="commit"><span class="hash">${esc(c.hash)}</span><span style="flex:1">${esc(c.message)}</span><span class="when">${esc(relTime(c.date))}</span></div>`
+    ).join('') || '<span style="color:var(--muted)">No commits found</span>';
+  } else {
+    document.getElementById('gitInfo').innerHTML = '<span style="color:var(--muted)">No .git folder found (or the browser hid it — try Chrome/Edge)</span>';
+    document.getElementById('commits').innerHTML = '<span style="color:var(--muted)">—</span>';
+  }
+
+  document.getElementById('mdList').innerHTML = d.markdown.map(m => `
+    <div class="md-item">
+      <span class="fname">${esc(m.name)}</span>
+      <span class="meta"> · ${esc(m.relPath)} · ${m.sizeKB} KB${m.modified ? ' · updated ' + new Date(m.modified).toLocaleDateString() : ''}</span>
+      <div class="desc">${esc(m.description)}</div>
+    </div>`).join('') || '<span style="color:var(--muted)">No markdown files found</span>';
+
+  document.getElementById('planned').innerHTML = d.planned.map(f => `
+    <div class="plan-file">
+      <div class="pf-name">📄 ${esc(f.file)}</div>
+      ${f.sections.map(s => `<div class="plan-section"><h3>${esc(s.heading)}</h3><ul>${s.items.map(i => `<li>${esc(i)}</li>`).join('')}</ul></div>`).join('')}
+    </div>`).join('') || '<span style="color:var(--muted)">No roadmap/backlog sections found in markdown files</span>';
+
+  document.getElementById('status').style.display = 'none';
+  document.getElementById('dash').style.display = 'block';
+}
+</script>
+</body>
+</html>
