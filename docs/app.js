@@ -327,6 +327,117 @@ function analyzeEntries(entries, projectName) {
   };
 }
 
+// ---- GitHub API source (for browsers that can't read local .git, e.g. Safari) ----
+// Reads public repos with no token; private repos need a read-only token.
+// The token is only ever sent to api.github.com via the Authorization header.
+
+function parseRepoSlug(url) {
+  if (!url) return null;
+  const s = url.trim();
+  let m = s.match(/github\.com[:/]+([^/]+)\/([^/#?]+)/i);
+  if (!m) m = s.match(/^([\w.-]+)\/([\w.-]+)$/);
+  if (!m) return null;
+  return { owner: m[1], repo: m[2].replace(/\.git$/, '') };
+}
+
+const ghFirstLine = (s) => (s || '').split('\n')[0].slice(0, 200);
+
+// Pure: build the same `git` shape render() expects from GitHub API JSON.
+// `commits` should be a sizable recent slice (we ask for up to 100) so the
+// weekly chart and 30-day count can be bucketed straight from commit dates —
+// more reliable than GitHub's stats endpoint, which is async and often 202s.
+function mapGithubGit({ repo, commits, branches, commitCount }) {
+  const cm = (c) => ({
+    hash: (c.sha || '').slice(0, 7),
+    author: (c.commit && c.commit.author && c.commit.author.name) || (c.author && c.author.login) || '',
+    date: (c.commit && c.commit.author && Date.parse(c.commit.author.date)) || null,
+    message: ghFirstLine(c.commit && c.commit.message),
+  });
+  const mapped = (commits || []).map(cm);
+  const last = mapped[0] || null;
+
+  const now = Date.now();
+  const WEEK = 7 * 24 * 3600 * 1000;
+  const weeks = new Array(8).fill(0);
+  let last30 = 0;
+  for (const c of mapped) {
+    if (!c.date) continue;
+    const w = Math.floor((now - c.date) / WEEK);
+    if (w >= 0 && w < 8) weeks[7 - w]++;
+    if (now - c.date < 30 * 24 * 3600 * 1000) last30++;
+  }
+
+  return {
+    source: 'github',
+    private: !!repo.private,
+    branch: repo.default_branch,
+    githubUrl: repo.html_url,
+    lastCommit: last,
+    lastPush: last,            // on GitHub, HEAD of the default branch is the pushed state
+    sync: 'remote',
+    ahead: null,
+    commitCount: commitCount != null ? commitCount : mapped.length,
+    recentCommits: mapped.slice(0, 5),
+    branches: (branches || []).slice().sort((a, b) => (b.lastActive || 0) - (a.lastActive || 0)),
+    activity: { weeks, last30 },
+    pushedAt: Date.parse(repo.pushed_at),
+  };
+}
+
+function ghApi(slug, path, token) {
+  const headers = { 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+  if (token) headers['Authorization'] = 'Bearer ' + token;
+  return fetch('https://api.github.com/repos/' + slug.owner + '/' + slug.repo + path, { headers });
+}
+
+async function fetchGitFromGitHub(url, token) {
+  const slug = parseRepoSlug(url);
+  if (!slug) throw new Error('bad-url');
+
+  const repoRes = await ghApi(slug, '', token);
+  if (repoRes.status === 401) throw new Error('bad-token');
+  if (repoRes.status === 404) throw new Error(token ? 'not-found-or-no-access' : 'not-found-or-private');
+  if (repoRes.status === 403) throw new Error('rate-limit');
+  if (!repoRes.ok) throw new Error('http-' + repoRes.status);
+  const repo = await repoRes.json();
+
+  // Up to 100 recent commits — drives recent list, the weekly chart, and 30-day count.
+  const commitsRes = await ghApi(slug, '/commits?per_page=100', token);
+  const commits = commitsRes.ok ? await commitsRes.json() : [];
+
+  // Total commit count: from the Link header's rel="last" page number, or the
+  // length we already have when the repo has 100 commits or fewer.
+  let commitCount = Array.isArray(commits) ? commits.length : null;
+  try {
+    const link = commitsRes.headers.get('Link');
+    const m = link && link.match(/[?&]page=(\d+)>;\s*rel="last"/);
+    if (m) commitCount = Number(m[1]) * 100; // ~upper bound; refined below if exact
+    const c1 = await ghApi(slug, '/commits?per_page=1', token);
+    const l1 = c1.headers.get('Link');
+    const m1 = l1 && l1.match(/[?&]page=(\d+)>;\s*rel="last"/);
+    if (m1) commitCount = Number(m1[1]);
+  } catch {}
+
+  // Branches + last-activity date (capped to keep request count reasonable).
+  let branches = [];
+  try {
+    const b = await ghApi(slug, '/branches?per_page=20', token);
+    if (b.ok) {
+      const list = (await b.json()).slice(0, 12);
+      branches = await Promise.all(list.map(async (br) => {
+        let lastActive = null;
+        try {
+          const c = await ghApi(slug, '/commits/' + br.commit.sha, token);
+          if (c.ok) { const cj = await c.json(); lastActive = Date.parse(cj.commit.author.date); }
+        } catch {}
+        return { name: br.name, lastActive };
+      }));
+    }
+  } catch {}
+
+  return mapGithubGit({ repo, commits, branches, commitCount });
+}
+
 if (typeof module !== 'undefined') {
-  module.exports = { analyzeEntries, SKIP_DIRS };
+  module.exports = { analyzeEntries, SKIP_DIRS, parseRepoSlug, mapGithubGit, fetchGitFromGitHub };
 }

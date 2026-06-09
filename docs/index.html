@@ -81,7 +81,8 @@
   <div class="sub" id="scanned"></div>
   <div class="privacy">🔒 Your files are read locally in your browser — nothing is uploaded or stored.</div>
   <div id="status">Choose a project folder to see its dashboard.<br><br>
-    Works best in Chrome or Edge (folder access with one-click refresh).</div>
+    Chrome and Edge read git directly from the folder. In Safari or Firefox, the dashboard
+    can load git data from GitHub instead (with a token for private repos).</div>
   <div id="dash" style="display:none">
     <div id="banner"></div>
     <div class="grid" id="stats"></div>
@@ -197,7 +198,7 @@ async function scanHandle() {
   setStatus('Scanning…');
   try {
     const entries = await collectFromHandle(dirHandle);
-    render(analyzeEntries(entries, dirHandle.name));
+    show(analyzeEntries(entries, dirHandle.name));
   } catch (e) {
     setStatus('Could not scan folder: ' + esc(e.message));
   }
@@ -222,7 +223,102 @@ async function scanFileList(files) {
       entries.push({ path: p, content: await f.text(), modified: f.lastModified });
     } catch {}
   }
-  render(analyzeEntries(entries, rootName));
+  show(analyzeEntries(entries, rootName));
+}
+
+// ---------- GitHub API source (for browsers that can't read local .git) ----------
+let currentData = null;
+
+function show(d) {
+  currentData = d;
+  d._ghTried = false;
+  render(d);
+  maybeAutoGithub();
+}
+
+// If git couldn't be read locally but we've loaded this project from GitHub
+// before, fetch it again automatically using the saved repo URL + token.
+async function maybeAutoGithub() {
+  if (!currentData || currentData.git || currentData._ghTried) return;
+  currentData._ghTried = true;
+  const url = localStorage.getItem('ghrepo:' + currentData.projectName);
+  if (!url) return;
+  const token = localStorage.getItem('ghtoken') || undefined;
+  const msg = document.getElementById('ghMsg');
+  if (msg) msg.textContent = 'Loading from GitHub…';
+  try {
+    currentData.git = await fetchGitFromGitHub(url, token);
+    render(currentData);
+  } catch (e) {
+    const m = document.getElementById('ghMsg');
+    if (m) m.textContent = ghErrorMessage(e.message);
+  }
+}
+
+async function loadGithub() {
+  const url = document.getElementById('ghUrl').value.trim();
+  const token = document.getElementById('ghToken').value.trim();
+  const msg = document.getElementById('ghMsg');
+  if (!url) { msg.textContent = 'Enter your repo URL first.'; return; }
+  msg.textContent = 'Loading from GitHub…';
+  try {
+    const git = await fetchGitFromGitHub(url, token || undefined);
+    currentData.git = git;
+    localStorage.setItem('ghrepo:' + currentData.projectName, url);
+    if (token) localStorage.setItem('ghtoken', token); else localStorage.removeItem('ghtoken');
+    render(currentData);
+  } catch (e) {
+    msg.textContent = ghErrorMessage(e.message);
+  }
+}
+
+function clearToken() {
+  localStorage.removeItem('ghtoken');
+  const t = document.getElementById('ghToken'); if (t) t.value = '';
+  const m = document.getElementById('ghMsg'); if (m) m.textContent = 'Token cleared from this browser.';
+}
+
+function forgetGithub() {
+  if (currentData) {
+    localStorage.removeItem('ghrepo:' + currentData.projectName);
+    currentData.git = null;
+    currentData._ghTried = true;
+    render(currentData);
+  }
+}
+
+function ghErrorMessage(code) {
+  return ({
+    'bad-url': "That doesn't look like a GitHub repo URL.",
+    'not-found-or-private': 'Not found. If this repo is private, add a token below.',
+    'not-found-or-no-access': "Not found, or your token can't read it. Check the token has access to this repo.",
+    'bad-token': 'GitHub rejected that token. It may be wrong or expired.',
+    'rate-limit': 'GitHub rate limit reached. Add a token (much higher limit) or try again later.',
+  })[code] || ('Could not load: ' + code);
+}
+
+function githubFormHtml() {
+  const url = (currentData && localStorage.getItem('ghrepo:' + currentData.projectName)) || '';
+  const token = localStorage.getItem('ghtoken') || '';
+  const inputStyle = 'background:var(--bg);border:1px solid var(--card-border);border-radius:8px;padding:9px 11px;color:var(--text);font-size:13px;width:100%';
+  return `
+    <div style="font-size:13px;color:var(--muted);margin-bottom:10px;line-height:1.5">
+      Your browser can't read the local <code style="color:var(--text)">.git</code> folder (Safari and Firefox hide it). Load git data from GitHub instead:
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px">
+      <input id="ghUrl" placeholder="https://github.com/owner/repo" value="${esc(url)}" style="${inputStyle}">
+      <input id="ghToken" type="password" autocomplete="off" placeholder="Access token — only needed for private repos" value="${esc(token)}" style="${inputStyle}">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button onclick="loadGithub()">Load from GitHub</button>
+        ${token ? '<button onclick="clearToken()" style="background:var(--card);color:var(--muted);border:1px solid var(--card-border)">Clear token</button>' : ''}
+        <span id="ghMsg" style="font-size:12px;color:var(--muted)"></span>
+      </div>
+      <div style="font-size:12px;color:var(--muted);line-height:1.5;margin-top:2px">
+        Private repos need a token. Create a fine-grained token with read-only <b>Contents</b> access to just this repo at
+        <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com/settings</a>.
+        It's stored only in this browser and sent only to GitHub — never uploaded anywhere. Clear it anytime.
+      </div>
+    </div>`;
 }
 
 // ---------- Rendering ----------
@@ -249,7 +345,7 @@ function render(d) {
   const plannedCount = d.planned.reduce((n, f) => n + f.sections.reduce((m, s) => m + s.items.length, 0), 0);
   document.getElementById('stats').innerHTML = [
     [d.markdown.length, 'Markdown files'],
-    [d.git ? d.git.commitCount : '—', 'Commits (reflog)'],
+    [d.git ? d.git.commitCount : '—', d.git && d.git.source === 'github' ? 'Commits (GitHub)' : 'Commits (reflog)'],
     [d.git ? d.git.activity.last30 : '—', 'Commits, 30 days'],
     [d.code.swiftFiles, 'Swift files'],
     [d.code.swiftLines.toLocaleString(), 'Lines of Swift'],
@@ -275,43 +371,51 @@ function render(d) {
     ).join('')}
   </div>` : '';
 
+  const g = d.git;
+
   // Commit activity bars (last 8 weeks, newest on the right).
-  const act = d.git && d.git.activity;
+  const act = g && g.activity;
   if (act) {
     const max = Math.max(...act.weeks, 1);
+    const busiest = Math.max(...act.weeks);
     document.getElementById('activity').innerHTML =
       `<div class="bars">${act.weeks.map((n, i) =>
         `<div class="${i === 7 ? 'cur' : ''}" style="height:${Math.max(5, Math.round(n / max * 100))}%" title="${n} commit${n === 1 ? '' : 's'}"></div>`
       ).join('')}</div>
-      <div class="md-item meta" style="border:none;padding:8px 0 0">8 weeks, oldest → newest · busiest week: ${max === 1 && act.weeks.every(w => w <= 1) ? Math.max(...act.weeks) : max} commits</div>`;
+      <div class="md-item meta" style="border:none;padding:8px 0 0">8 weeks, oldest → newest · busiest week: ${busiest} commit${busiest === 1 ? '' : 's'}</div>`;
   } else {
-    document.getElementById('activity').innerHTML = '<span style="color:var(--muted)">No git history found</span>';
+    document.getElementById('activity').innerHTML = '<span style="color:var(--muted)">Load git data in the Git &amp; GitHub card below.</span>';
   }
 
   // Branch reminders with last activity.
-  const brs = d.git && d.git.branches;
+  const brs = g && g.branches;
   document.getElementById('branches').innerHTML = (brs && brs.length) ? brs.map(b =>
-    `<div class="kv"><span class="k" style="font-family:ui-monospace,monospace;color:var(--text)">${esc(b.name)}${b.name === d.git.branch ? ' <span class="badge">current</span>' : ''}</span><span class="v" style="color:var(--muted)">${esc(relTime(b.lastActive) || '—')}</span></div>`
-  ).join('') : '<span style="color:var(--muted)">No branch logs found</span>';
+    `<div class="kv"><span class="k" style="font-family:ui-monospace,monospace;color:var(--text)">${esc(b.name)}${b.name === g.branch ? ' <span class="badge">current</span>' : ''}</span><span class="v" style="color:var(--muted)">${esc(relTime(b.lastActive) || '—')}</span></div>`
+  ).join('') : `<span style="color:var(--muted)">${g && g.source === 'github' ? 'Only branches pushed to GitHub appear here.' : 'Load git data in the Git &amp; GitHub card below.'}</span>`;
 
-  const g = d.git;
   if (g) {
     let sync = '';
-    if (g.sync === 'in-sync') sync = '<span class="badge">✓ in sync with origin</span>';
+    if (g.source === 'github') sync = `<span class="badge">live from GitHub${g.private ? ' · private' : ''}</span>`;
+    else if (g.sync === 'in-sync') sync = '<span class="badge">✓ in sync with origin</span>';
     else if (g.sync === 'ahead') sync = `<span class="badge warn">${g.ahead} unpushed commit${g.ahead === 1 ? '' : 's'}</span>`;
     else if (g.sync === 'diverged') sync = '<span class="badge warn">differs from origin</span>';
     const commitLine = c => c ? `${esc(c.message)}<br><span style="color:var(--muted)">${esc(relTime(c.date))} · ${esc(c.hash)}</span>` : '—';
-    document.getElementById('gitInfo').innerHTML = `
+    const srcNote = g.source === 'github'
+      ? `<div style="font-size:12px;color:var(--muted);margin-bottom:10px">Loaded from GitHub${g.pushedAt ? ' · last push ' + esc(relTime(g.pushedAt)) : ''} · <a href="#" onclick="forgetGithub();return false">use a different repo</a></div>`
+      : '';
+    document.getElementById('gitInfo').innerHTML = srcNote + `
       ${g.githubUrl ? `<div class="kv"><span class="k">GitHub</span><span class="v"><a href="${esc(g.githubUrl)}" target="_blank" rel="noopener">${esc(g.githubUrl.replace('https://',''))}</a></span></div>` : ''}
       <div class="kv"><span class="k">Branch</span><span class="v">${esc(g.branch)} ${sync}</span></div>
       <div class="kv"><span class="k">Last commit</span><span class="v">${commitLine(g.lastCommit)}</span></div>
-      <div class="kv"><span class="k">Last push</span><span class="v">${commitLine(g.lastPush)}</span></div>`;
+      <div class="kv"><span class="k">${g.source === 'github' ? 'On GitHub' : 'Last push'}</span><span class="v">${commitLine(g.lastPush)}</span></div>`;
     document.getElementById('commits').innerHTML = g.recentCommits.map(c =>
       `<div class="commit"><span class="hash">${esc(c.hash)}</span><span style="flex:1">${esc(c.message)}</span><span class="when">${esc(relTime(c.date))}</span></div>`
     ).join('') || '<span style="color:var(--muted)">No commits found</span>';
+    // Remember the repo URL so other browsers/sessions can offer it.
+    if (g.githubUrl) localStorage.setItem('ghrepo:' + d.projectName, g.githubUrl);
   } else {
-    document.getElementById('gitInfo').innerHTML = '<span style="color:var(--muted)">No .git folder found (or the browser hid it — try Chrome/Edge)</span>';
-    document.getElementById('commits').innerHTML = '<span style="color:var(--muted)">—</span>';
+    document.getElementById('gitInfo').innerHTML = githubFormHtml();
+    document.getElementById('commits').innerHTML = '<span style="color:var(--muted)">Load git data in the Git &amp; GitHub card.</span>';
   }
 
   document.getElementById('mdList').innerHTML = d.markdown.map(m => `
