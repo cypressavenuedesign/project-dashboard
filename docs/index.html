@@ -14,8 +14,10 @@
   body { background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, "SF Pro Text", Helvetica, sans-serif; padding: 32px 24px; }
   .wrap { max-width: 1100px; margin: 0 auto; }
   header { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 6px; }
-  h1 { font-size: 26px; font-weight: 700; flex: 1; }
+  h1 { font-size: 26px; font-weight: 700; flex: 1; display: flex; align-items: center; gap: 10px; }
   h1 .name { color: var(--accent); }
+  .appicon { display: inline-flex; align-items: center; justify-content: center; font-size: 24px; line-height: 1; }
+  .appicon img { width: 34px; height: 34px; border-radius: 8px; object-fit: cover; display: block; }
   .sub { color: var(--muted); font-size: 13px; margin-bottom: 24px; }
   button { border: none; border-radius: 8px; padding: 10px 20px; font-size: 14px; font-weight: 600; cursor: pointer; }
   button:disabled { opacity: .4; cursor: default; }
@@ -73,7 +75,7 @@
 <body>
 <div class="wrap">
   <header>
-    <h1>📊 <span id="title" class="name">Project Dashboard</span></h1>
+    <h1><span id="appicon" class="appicon">📊</span> <span id="title" class="name">Project Dashboard</span></h1>
     <button id="refreshBtn" onclick="refresh()" disabled>🔄 Refresh</button>
     <button id="pickBtn" onclick="pickFolder()">📁 Choose Project Folder</button>
     <input type="file" id="fallbackInput" webkitdirectory>
@@ -149,9 +151,11 @@ function setStatus(msg) {
   document.getElementById('dash').style.display = 'none';
 }
 
-// Walk a directory handle, collecting only the files we analyze.
+// Walk a directory handle, collecting the files we analyze plus app-icon candidates.
 async function collectFromHandle(handle) {
   const entries = [];
+  const pngs = [];      // {path, file, size} — app icon images
+  const contents = [];  // {path, text} — appiconset Contents.json
   async function walk(dir, prefix) {
     for await (const [name, h] of dir.entries()) {
       const p = prefix ? prefix + '/' + name : name;
@@ -162,6 +166,11 @@ async function collectFromHandle(handle) {
       } else if (/\.(md|swift)$/i.test(name)) {
         const f = await h.getFile();
         entries.push({ path: p, content: await f.text(), modified: f.lastModified });
+      } else if (/\.appiconset\/.*\.png$/i.test(p)) {
+        const f = await h.getFile();
+        pngs.push({ path: p, file: f, size: f.size });
+      } else if (/\.appiconset\/Contents\.json$/i.test(p)) {
+        contents.push({ path: p, text: await (await h.getFile()).text() });
       }
     }
   }
@@ -191,14 +200,28 @@ async function collectFromHandle(handle) {
     try { await walkRefs(await git.getDirectoryHandle('refs'), '.git/refs/'); } catch {}
   }
   await walk(handle, '');
-  return entries;
+  return { entries, pngs, contents };
+}
+
+// Resolve the chosen app icon to a blob URL, revoking any previous one.
+let lastIconUrl = null;
+function makeIconUrl(pngs, contents) {
+  if (lastIconUrl) { URL.revokeObjectURL(lastIconUrl); lastIconUrl = null; }
+  const path = pickAppIcon({ pngs: pngs.map(p => ({ path: p.path, size: p.size })), contents });
+  if (!path) return null;
+  const hit = pngs.find(p => p.path === path);
+  if (!hit) return null;
+  lastIconUrl = URL.createObjectURL(hit.file);
+  return lastIconUrl;
 }
 
 async function scanHandle() {
   setStatus('Scanning…');
   try {
-    const entries = await collectFromHandle(dirHandle);
-    show(analyzeEntries(entries, dirHandle.name));
+    const { entries, pngs, contents } = await collectFromHandle(dirHandle);
+    const d = analyzeEntries(entries, dirHandle.name);
+    d.iconUrl = makeIconUrl(pngs, contents);
+    show(d);
   } catch (e) {
     setStatus('Could not scan folder: ' + esc(e.message));
   }
@@ -210,20 +233,25 @@ async function scanFileList(files) {
   setStatus('Scanning…');
   lastFileList = files;
   const entries = [];
+  const pngs = [];
+  const contents = [];
   let rootName = 'Project';
   for (const f of files) {
     const parts = f.webkitRelativePath.split('/');
     rootName = parts[0];
     const p = parts.slice(1).join('/');
-    const keepGit = GIT_KEEP.test(p);
-    const keepCode = /\.(md|swift)$/i.test(p) && !p.startsWith('.git/');
-    if (!keepGit && !keepCode) continue;
     if (p.startsWith('.git/objects/')) continue;
-    try {
-      entries.push({ path: p, content: await f.text(), modified: f.lastModified });
-    } catch {}
+    if (GIT_KEEP.test(p) || (/\.(md|swift)$/i.test(p) && !p.startsWith('.git/'))) {
+      try { entries.push({ path: p, content: await f.text(), modified: f.lastModified }); } catch {}
+    } else if (/\.appiconset\/.*\.png$/i.test(p)) {
+      pngs.push({ path: p, file: f, size: f.size });
+    } else if (/\.appiconset\/Contents\.json$/i.test(p)) {
+      try { contents.push({ path: p, text: await f.text() }); } catch {}
+    }
   }
-  show(analyzeEntries(entries, rootName));
+  const d = analyzeEntries(entries, rootName);
+  d.iconUrl = makeIconUrl(pngs, contents);
+  show(d);
 }
 
 // ---------- GitHub API source (for browsers that can't read local .git) ----------
@@ -325,6 +353,9 @@ function githubFormHtml() {
 function render(d) {
   document.getElementById('title').textContent = d.projectName;
   document.title = d.projectName + ' — Dashboard';
+  const iconEl = document.getElementById('appicon');
+  if (d.iconUrl) iconEl.innerHTML = `<img src="${d.iconUrl}" alt="${esc(d.projectName)} app icon">`;
+  else iconEl.textContent = '📊';
   document.getElementById('scanned').textContent = 'Scanned ' + new Date().toLocaleString();
   document.getElementById('refreshBtn').disabled = false;
 

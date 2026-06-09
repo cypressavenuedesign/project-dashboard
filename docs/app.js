@@ -438,6 +438,58 @@ async function fetchGitFromGitHub(url, token) {
   return mapGithubGit({ repo, commits, branches, commitCount });
 }
 
+// ---- App icon discovery (Xcode AppIcon.appiconset) ----
+// Pure: given the .png files found under any *.appiconset and the Contents.json
+// of those sets, return the path of the best icon to display, or null.
+
+function appiconsetDir(path) {
+  const m = path.match(/^(.*\.appiconset)\//i);
+  return m ? m[1] : null;
+}
+
+// Largest icon in one appiconset: prefer the highest-resolution entry in
+// Contents.json that has a filename (dark/tinted variants often have none),
+// then fall back to the biggest PNG by byte size.
+function bestPngInDir(dir, pngs, contentsText) {
+  const inDir = pngs.filter(p => appiconsetDir(p.path) === dir);
+  if (!inDir.length) return null;
+  if (contentsText) {
+    try {
+      const json = JSON.parse(contentsText);
+      let bestName = null, bestPx = -1;
+      for (const img of json.images || []) {
+        if (!img.filename) continue;
+        const dim = parseFloat(String(img.size || '').split('x')[0]) || 0;
+        const scale = parseInt(String(img.scale || '1x'), 10) || 1;
+        const px = dim * scale;
+        if (px > bestPx) { bestPx = px; bestName = img.filename; }
+      }
+      if (bestName) {
+        const hit = inDir.find(p => p.path.split('/').pop() === bestName);
+        if (hit) return hit.path;
+      }
+    } catch {}
+  }
+  return inDir.slice().sort((a, b) => (b.size || 0) - (a.size || 0))[0].path;
+}
+
+function pickAppIcon({ pngs = [], contents = [] } = {}) {
+  const dirs = [...new Set(pngs.map(p => appiconsetDir(p.path)).filter(Boolean))];
+  if (!dirs.length) return null;
+  // Prefer a set literally named AppIcon.appiconset; deprioritize watch icons;
+  // prefer shallower paths. Among ties, stable by name.
+  const score = (dir) => {
+    let s = dir.split('/').pop().toLowerCase() === 'appicon.appiconset' ? 100 : 0;
+    if (/watch/i.test(dir)) s -= 10;
+    s -= dir.split('/').length * 0.1;
+    return s;
+  };
+  dirs.sort((a, b) => score(b) - score(a) || a.localeCompare(b));
+  const dir = dirs[0];
+  const c = contents.find(x => appiconsetDir(x.path) === dir);
+  return bestPngInDir(dir, pngs, c && c.text);
+}
+
 if (typeof module !== 'undefined') {
-  module.exports = { analyzeEntries, SKIP_DIRS, parseRepoSlug, mapGithubGit, fetchGitFromGitHub };
+  module.exports = { analyzeEntries, SKIP_DIRS, parseRepoSlug, mapGithubGit, fetchGitFromGitHub, pickAppIcon };
 }
